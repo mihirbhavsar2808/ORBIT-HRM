@@ -1,6 +1,6 @@
 # SEM3-PROJECT: Nexora HRM System
 
-A full-stack Human Resource Management (HRM) System built for MScIT Semester 3.
+A full-stack Human Resource Management (HRM) System built for MCA Semester 3.
 
 ---
 

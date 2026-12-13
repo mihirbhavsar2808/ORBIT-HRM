@@ -168,19 +168,23 @@ class LeaveBalanceSerializer(serializers.ModelSerializer):
 
 
 class LeaveRequestSerializer(serializers.ModelSerializer):
-    employee_name   = serializers.CharField(source="employee.name",       read_only=True)
-    employee_code   = serializers.CharField(source="employee.employee_code", read_only=True)
-    leave_type_name = serializers.CharField(source="leave_type.name",     read_only=True)
-    name            = serializers.CharField(source="employee.name",       read_only=True)
+    employee_name    = serializers.CharField(source="employee.name",            read_only=True)
+    employee_code    = serializers.CharField(source="employee.employee_code",  read_only=True)
+    employeeId       = serializers.CharField(source="employee.employee_code",  read_only=True)
+    department       = serializers.CharField(source="employee.department.name", read_only=True)
+    leave_type_name  = serializers.CharField(source="leave_type.name",          read_only=True)
+    name             = serializers.CharField(source="employee.name",            read_only=True)
+    applied_date     = serializers.DateTimeField(source="created_at",          read_only=True)
 
     class Meta:
         model  = LeaveRequest
         fields = (
-            "id", "employee", "employee_name", "employee_code", "name",
-            "leave_type", "leave_type_name", "from_date", "to_date",
-            "days", "status", "reason", "created_at",
+            "id", "employee", "employee_name", "employee_code", "employeeId",
+            "name", "department", "leave_type", "leave_type_name",
+            "from_date", "to_date", "days", "status", "reason",
+            "rejection_reason", "created_at", "applied_date",
         )
-        read_only_fields = ("id", "created_at")
+        read_only_fields = ("id", "created_at", "applied_date")
         extra_kwargs = {
             "employee": {"required": False},
             "leave_type": {"required": False},
@@ -210,22 +214,40 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
                     data["employee"] = emp.id
         return super().to_internal_value(data)
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["from"] = str(instance.from_date)
+        data["to"] = str(instance.to_date)
+        data["type"] = instance.leave_type.name if instance.leave_type else "Leave"
+        return data
 
 
 class LeaveListSerializer(serializers.ModelSerializer):
-    employeeId = serializers.CharField(source="employee.employee_code", read_only=True)
-    name       = serializers.CharField(source="employee.name",          read_only=True)
-    type       = serializers.CharField(source="leave_type.name",        read_only=True)
-    from_field = serializers.DateField(source="from_date")
-    to         = serializers.DateField(source="to_date")
+    employeeId       = serializers.CharField(source="employee.employee_code",   read_only=True)
+    employee_code    = serializers.CharField(source="employee.employee_code",   read_only=True)
+    name             = serializers.CharField(source="employee.name",            read_only=True)
+    employee_name    = serializers.CharField(source="employee.name",            read_only=True)
+    department       = serializers.CharField(source="employee.department.name", read_only=True)
+    type             = serializers.CharField(source="leave_type.name",          read_only=True)
+    from_field       = serializers.DateField(source="from_date")
+    to               = serializers.DateField(source="to_date")
+    applied_date     = serializers.DateTimeField(source="created_at",            read_only=True)
 
     class Meta:
         model  = LeaveRequest
-        fields = ("id", "employeeId", "name", "type", "from_field", "to", "days", "status", "reason")
+        fields = (
+            "id", "employee", "employeeId", "employee_code", "name", "employee_name",
+            "department", "type", "from_field", "to", "days", "status",
+            "reason", "rejection_reason", "created_at", "applied_date",
+        )
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        data["from"] = data.pop("from_field")
+        data["from"] = str(data.pop("from_field", instance.from_date))
+        data["from_date"] = str(instance.from_date)
+        data["to_date"] = str(instance.to_date)
+        data["type"] = instance.leave_type.name if instance.leave_type else "Leave"
+        data["rejection_reason"] = instance.rejection_reason or ""
         return data
 
 
@@ -233,23 +255,42 @@ class LeaveListSerializer(serializers.ModelSerializer):
 
 class AttendanceSerializer(serializers.ModelSerializer):
     employee_name   = serializers.CharField(source="employee.name",            read_only=True)
+    employee_code   = serializers.CharField(source="employee.employee_code",   read_only=True)
+    employeeId      = serializers.CharField(source="employee.employee_code",   read_only=True)
+    name            = serializers.CharField(source="employee.name",            read_only=True)
     department_name = serializers.CharField(source="employee.department.name", read_only=True)
+    department      = serializers.CharField(source="employee.department.name", read_only=True)
+    checkIn         = serializers.CharField(source="check_in",                 read_only=True)
+    checkOut        = serializers.CharField(source="check_out",                read_only=True)
+    workingHours    = serializers.CharField(source="working_hours",            read_only=True)
 
     class Meta:
         model  = Attendance
-        fields = ("id", "employee", "employee_name", "department_name", "date", "check_in", "check_out", "status")
+        fields = (
+            "id", "employee", "employee_name", "employee_code", "employeeId",
+            "name", "department_name", "department", "date",
+            "check_in", "check_out", "working_hours", "checkIn", "checkOut", "workingHours", "status",
+        )
 
 
 class AttendanceListSerializer(serializers.ModelSerializer):
-    employeeId = serializers.CharField(source="employee.employee_code",        read_only=True)
-    name       = serializers.CharField(source="employee.name",                 read_only=True)
-    department = serializers.CharField(source="employee.department.name",      read_only=True)
-    checkIn    = serializers.CharField(source="check_in")
-    checkOut   = serializers.CharField(source="check_out")
+    employeeId      = serializers.CharField(source="employee.employee_code",        read_only=True)
+    employee_code   = serializers.CharField(source="employee.employee_code",        read_only=True)
+    name            = serializers.CharField(source="employee.name",                 read_only=True)
+    employee_name   = serializers.CharField(source="employee.name",                 read_only=True)
+    department      = serializers.CharField(source="employee.department.name",      read_only=True)
+    department_name = serializers.CharField(source="employee.department.name",      read_only=True)
+    checkIn         = serializers.CharField(source="check_in")
+    checkOut        = serializers.CharField(source="check_out")
+    workingHours    = serializers.CharField(source="working_hours")
 
     class Meta:
         model  = Attendance
-        fields = ("id", "employeeId", "name", "department", "checkIn", "checkOut", "status", "date")
+        fields = (
+            "id", "employee", "employeeId", "employee_code", "name", "employee_name",
+            "department", "department_name", "checkIn", "checkOut", "workingHours",
+            "check_in", "check_out", "working_hours", "status", "date",
+        )
 
 
 # ── Payroll ───────────────────────────────────────────────────────────────────
@@ -357,22 +398,40 @@ class CandidateListSerializer(serializers.ModelSerializer):
 
 class PerformanceReviewSerializer(serializers.ModelSerializer):
     employee_name   = serializers.CharField(source="employee.name",            read_only=True)
-    department_name = serializers.CharField(source="employee.department.name", read_only=True)
+    name            = serializers.CharField(source="employee.name",            read_only=True)
+    department_name = serializers.CharField(source="employee.department.name", read_only=True, default="")
+    department      = serializers.CharField(source="employee.department.name", read_only=True, default="")
+    employee_code   = serializers.CharField(source="employee.employee_code",   read_only=True, default="")
+    employeeId      = serializers.CharField(source="employee.employee_code",   read_only=True, default="")
+    designation     = serializers.CharField(source="employee.designation.title", read_only=True, default="")
 
     class Meta:
         model  = PerformanceReview
-        fields = ("id", "employee", "employee_name", "department_name", "period", "reviewer", "rating", "status", "comments", "created_at")
+        fields = (
+            "id", "employee", "employee_name", "name", "employee_code", "employeeId",
+            "department_name", "department", "designation", "period", "reviewer",
+            "rating", "status", "comments", "created_at"
+        )
         read_only_fields = ("id", "created_at")
 
 
 class PerformanceListSerializer(serializers.ModelSerializer):
-    employeeId = serializers.CharField(source="employee.employee_code",        read_only=True)
-    name       = serializers.CharField(source="employee.name",                 read_only=True)
-    department = serializers.CharField(source="employee.department.name",      read_only=True)
+    employee        = serializers.PrimaryKeyRelatedField(read_only=True)
+    employeeId      = serializers.CharField(source="employee.employee_code",   read_only=True, default="")
+    employee_code   = serializers.CharField(source="employee.employee_code",   read_only=True, default="")
+    name            = serializers.CharField(source="employee.name",            read_only=True)
+    employee_name   = serializers.CharField(source="employee.name",            read_only=True)
+    department      = serializers.CharField(source="employee.department.name", read_only=True, default="")
+    department_name = serializers.CharField(source="employee.department.name", read_only=True, default="")
+    designation     = serializers.CharField(source="employee.designation.title", read_only=True, default="")
 
     class Meta:
         model  = PerformanceReview
-        fields = ("id", "employeeId", "name", "department", "period", "reviewer", "rating", "status", "comments")
+        fields = (
+            "id", "employee", "employeeId", "employee_code", "name", "employee_name",
+            "department", "department_name", "designation", "period", "reviewer",
+            "rating", "status", "comments", "created_at"
+        )
 
 
 # ── Training ──────────────────────────────────────────────────────────────────

@@ -94,6 +94,24 @@ class LoginView(APIView):
         except Exception:
             pass
 
+        try:
+            from subscriptions.permissions import get_user_plan_tier, get_allowed_features_for_tier
+            from subscriptions.serializers import SubscriptionSerializer
+            tier = get_user_plan_tier(user)
+            sub = getattr(user, "subscription", None)
+            if sub:
+                sub.check_expiry()
+                user_data["subscription"] = SubscriptionSerializer(sub).data
+                user_data["subscription"]["tier"] = tier
+                user_data["subscription"]["allowed_features"] = get_allowed_features_for_tier(tier)
+            else:
+                user_data["subscription"] = {
+                    "tier": tier,
+                    "allowed_features": get_allowed_features_for_tier(tier),
+                }
+        except Exception:
+            pass
+
         return Response({
             "access": str(refresh.access_token),
             "refresh": str(refresh),
@@ -136,6 +154,25 @@ class MeView(APIView):
                 }
         except Exception:
             pass
+
+        try:
+            from subscriptions.permissions import get_user_plan_tier, get_allowed_features_for_tier
+            from subscriptions.serializers import SubscriptionSerializer
+            tier = get_user_plan_tier(request.user)
+            sub = getattr(request.user, "subscription", None)
+            if sub:
+                sub.check_expiry()
+                user_data["subscription"] = SubscriptionSerializer(sub).data
+                user_data["subscription"]["tier"] = tier
+                user_data["subscription"]["allowed_features"] = get_allowed_features_for_tier(tier)
+            else:
+                user_data["subscription"] = {
+                    "tier": tier,
+                    "allowed_features": get_allowed_features_for_tier(tier),
+                }
+        except Exception:
+            pass
+
         return Response(user_data)
 
     def patch(self, request):

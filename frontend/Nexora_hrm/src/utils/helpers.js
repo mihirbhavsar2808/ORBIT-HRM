@@ -25,10 +25,10 @@ export function statusTone(status) {
     case "Active": case "Approved": case "Present": case "Paid":
     case "Completed": case "Hired": case "Open":
       return "teal";
-    case "On Leave": case "Pending": case "Late": case "WFH":
-    case "Screening": case "Interview": case "Applied":
+    case "On Leave": case "Leave": case "Pending": case "Late": case "WFH":
+    case "Half-Day": case "Screening": case "Interview": case "Applied":
       return "amber";
-    case "Inactive": case "Rejected": case "Absent": case "Closed":
+    case "Inactive": case "Rejected": case "Absent": case "Closed": case "Cancelled":
       return "coral";
     default:
       return "slate";

@@ -9,7 +9,8 @@ import {
 } from "react-router-dom";
 
 import { C } from "./constants/theme";
-import { ToastProvider } from "./context/ToastContext";
+import { ToastProvider, useToast } from "./context/ToastContext";
+import { SubscriptionProvider, useSubscription } from "./context/SubscriptionContext";
 import { getCurrentStoredUser, logoutApi } from "./api/auth";
 
 import Sidebar from "./components/layout/Sidebar";
@@ -99,6 +100,43 @@ class ErrorBoundary extends React.Component {
     }
     return this.props.children;
   }
+}
+
+function PlanRouteGuard({ moduleKey, minPlanName, children }) {
+  const { hasAccess, loading, activePlanName } = useSubscription();
+  const toast = useToast();
+
+  useEffect(() => {
+    if (!loading && !hasAccess(moduleKey)) {
+      toast(
+        `Upgrade Required: The ${moduleKey.charAt(0).toUpperCase() + moduleKey.slice(1)} module requires the ${minPlanName} (or higher). Your active plan is ${activePlanName || "Free Plan"}. Redirecting to Subscription...`,
+        "warning"
+      );
+    }
+  }, [loading, moduleKey, hasAccess, minPlanName, activePlanName, toast]);
+
+  if (loading) {
+    return (
+      <div style={{ padding: 60, textAlign: "center", color: C.slate, fontFamily: "Inter, sans-serif" }}>
+        Loading permissions...
+      </div>
+    );
+  }
+
+  if (!hasAccess(moduleKey)) {
+    return (
+      <Navigate
+        to="/subscription"
+        replace
+        state={{
+          upgradePrompt: `To access the ${moduleKey.charAt(0).toUpperCase() + moduleKey.slice(1)} module, please upgrade to the ${minPlanName} or higher.`,
+          requiredPlan: minPlanName,
+        }}
+      />
+    );
+  }
+
+  return children;
 }
 
 function AppShell() {
@@ -235,19 +273,51 @@ function AppShell() {
             />
             <Route
               path="/payroll"
-              element={isEmployee ? <Navigate to="/user-dashboard" replace /> : <PayrollPage />}
+              element={
+                isEmployee ? (
+                  <Navigate to="/user-dashboard" replace />
+                ) : (
+                  <PlanRouteGuard moduleKey="payroll" minPlanName="Starter Plan">
+                    <PayrollPage />
+                  </PlanRouteGuard>
+                )
+              }
             />
             <Route
               path="/departments"
-              element={isEmployee ? <Navigate to="/user-dashboard" replace /> : <DepartmentsPage />}
+              element={
+                isEmployee ? (
+                  <Navigate to="/user-dashboard" replace />
+                ) : (
+                  <PlanRouteGuard moduleKey="departments" minPlanName="Professional Plan">
+                    <DepartmentsPage />
+                  </PlanRouteGuard>
+                )
+              }
             />
             <Route
               path="/recruitment"
-              element={isEmployee ? <Navigate to="/user-dashboard" replace /> : <RecruitmentPage />}
+              element={
+                isEmployee ? (
+                  <Navigate to="/user-dashboard" replace />
+                ) : (
+                  <PlanRouteGuard moduleKey="recruitment" minPlanName="Enterprise Plan">
+                    <RecruitmentPage />
+                  </PlanRouteGuard>
+                )
+              }
             />
             <Route
               path="/performance"
-              element={isEmployee ? <Navigate to="/user-dashboard" replace /> : <PerformancePage />}
+              element={
+                isEmployee ? (
+                  <Navigate to="/user-dashboard" replace />
+                ) : (
+                  <PlanRouteGuard moduleKey="performance" minPlanName="Enterprise Plan">
+                    <PerformancePage />
+                  </PlanRouteGuard>
+                )
+              }
             />
             <Route
               path="/settings"
@@ -278,7 +348,9 @@ export default function App() {
     <BrowserRouter>
       <ToastProvider>
         <ErrorBoundary>
-          <AppShell />
+          <SubscriptionProvider>
+            <AppShell />
+          </SubscriptionProvider>
         </ErrorBoundary>
       </ToastProvider>
     </BrowserRouter>

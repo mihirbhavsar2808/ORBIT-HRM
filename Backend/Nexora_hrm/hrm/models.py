@@ -121,18 +121,20 @@ class LeaveBalance(models.Model):
 
 class LeaveRequest(models.Model):
     class Status(models.TextChoices):
-        PENDING  = "Pending",  "Pending"
-        APPROVED = "Approved", "Approved"
-        REJECTED = "Rejected", "Rejected"
+        PENDING   = "Pending",   "Pending"
+        APPROVED  = "Approved",  "Approved"
+        REJECTED  = "Rejected",  "Rejected"
+        CANCELLED = "Cancelled", "Cancelled"
 
-    employee   = models.ForeignKey(Employee,  on_delete=models.CASCADE, related_name="leaves")
-    leave_type = models.ForeignKey(LeaveType, on_delete=models.SET_NULL, null=True, related_name="requests")
-    from_date  = models.DateField()
-    to_date    = models.DateField()
-    days       = models.PositiveSmallIntegerField(default=1)
-    status     = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
-    reason     = models.TextField(blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
+    employee         = models.ForeignKey(Employee,  on_delete=models.CASCADE, related_name="leaves")
+    leave_type       = models.ForeignKey(LeaveType, on_delete=models.SET_NULL, null=True, related_name="requests")
+    from_date        = models.DateField()
+    to_date          = models.DateField()
+    days             = models.PositiveSmallIntegerField(default=1)
+    status           = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    reason           = models.TextField(blank=True)
+    rejection_reason = models.TextField(blank=True, default="")
+    created_at       = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-from_date"]
@@ -143,16 +145,19 @@ class LeaveRequest(models.Model):
 
 class Attendance(models.Model):
     class Status(models.TextChoices):
-        PRESENT = "Present", "Present"
-        LATE    = "Late",    "Late"
-        WFH     = "WFH",     "WFH"
-        ABSENT  = "Absent",  "Absent"
+        PRESENT  = "Present",  "Present"
+        ABSENT   = "Absent",   "Absent"
+        LATE     = "Late",     "Late"
+        HALF_DAY = "Half-Day", "Half-Day"
+        LEAVE    = "Leave",    "Leave"
+        WFH      = "WFH",      "WFH"
 
-    employee  = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="attendance")
-    date      = models.DateField()
-    check_in  = models.CharField(max_length=20, blank=True, default="--")
-    check_out = models.CharField(max_length=20, blank=True, default="--")
-    status    = models.CharField(max_length=20, choices=Status.choices, default=Status.PRESENT)
+    employee      = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="attendance")
+    date          = models.DateField()
+    check_in      = models.CharField(max_length=20, blank=True, default="--")
+    check_out     = models.CharField(max_length=20, blank=True, default="--")
+    working_hours = models.CharField(max_length=20, blank=True, default="--")
+    status        = models.CharField(max_length=20, choices=Status.choices, default=Status.PRESENT)
 
     class Meta:
         ordering        = ["-date"]

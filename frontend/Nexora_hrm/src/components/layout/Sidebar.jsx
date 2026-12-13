@@ -1,11 +1,15 @@
 import React from "react";
 import { LogOut, ChevronLeft, ChevronRight } from "lucide-react";
 import { C, ADMIN_NAV, USER_NAV } from "../../constants/theme";
+import { useSubscription } from "../../context/SubscriptionContext";
 
 export default function Sidebar({ page, setPage, open, onToggle, onLogout, user }) {
+  const { hasAccess, activePlanName, tier } = useSubscription();
   const W = open ? 228 : 64;
   const isEmployee = user?.role === "employee";
-  const navItems = isEmployee ? USER_NAV : ADMIN_NAV;
+  const navItems = isEmployee
+    ? USER_NAV
+    : ADMIN_NAV.filter((item) => hasAccess(item.key));
 
   return (
     <div style={{ width: W, minWidth: W, background: C.ink, height: "100vh", position: "sticky", top: 0, display: "flex", flexDirection: "column", flexShrink: 0, transition: "width 0.22s ease", overflow: "hidden" }}>
@@ -18,9 +22,9 @@ export default function Sidebar({ page, setPage, open, onToggle, onLogout, user 
         {open && <span style={{ fontFamily: "Sora, sans-serif", fontWeight: 700, fontSize: 16.5, color: "#fff" }}>ORbit HRM</span>}
       </div>
 
-      {/* Role Badge */}
+      {/* Role & Active Plan Badge */}
       {open && (
-        <div style={{ padding: "0 20px 14px", overflow: "hidden" }}>
+        <div style={{ padding: "0 20px 14px", overflow: "hidden", display: "flex", flexDirection: "column", gap: 5 }}>
           <span
             style={{
               display: "inline-block",
@@ -36,6 +40,39 @@ export default function Sidebar({ page, setPage, open, onToggle, onLogout, user 
           >
             {isEmployee ? "👤 Employee Portal" : "🛡️ Admin Portal"}
           </span>
+          {!isEmployee && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 11,
+                fontWeight: 600,
+                color: "#cbd5e1",
+                background: "rgba(255,255,255,0.06)",
+                padding: "3px 8px",
+                borderRadius: 6,
+                width: "fit-content",
+              }}
+            >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background:
+                    tier === "enterprise"
+                      ? "#c084fc"
+                      : tier === "professional"
+                      ? "#60a5fa"
+                      : tier === "starter"
+                      ? "#34d399"
+                      : "#94a3b8",
+                }}
+              />
+              {activePlanName}
+            </span>
+          )}
         </div>
       )}
 

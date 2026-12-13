@@ -1,4 +1,5 @@
-from django.db.models import Avg, Count, Sum
+from datetime import date, datetime, timedelta
+from django.db.models import Avg, Count, Sum, Q
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -6,7 +7,12 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from subscriptions.permissions import HasActiveSubscription
+from subscriptions.permissions import (
+    HasActiveSubscription,
+    RequiresStarterPlan,
+    RequiresProfessionalPlan,
+    RequiresEnterprisePlan,
+)
 
 from .models import (
     Announcement, Asset, Attendance, Candidate, Department, Designation,
@@ -36,7 +42,7 @@ class DepartmentViewSet(viewsets.ModelViewSet):
     search_fields    = ["name", "head"]
     ordering_fields  = ["name"]
 
-    permission_classes = [IsAuthenticated,HasActiveSubscription]
+    permission_classes = [IsAuthenticated, HasActiveSubscription, RequiresProfessionalPlan]
 
 # ── Designation ───────────────────────────────────────────────────────────────
 
@@ -124,58 +130,227 @@ class LeaveBalanceViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated,HasActiveSubscription]
 
 
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def calculate_working_hours(check_in_str, check_out_str):
+    if not check_in_str or not check_out_str or check_in_str == "--" or check_out_str == "--":
+        return "--"
+    try:
+        def parse_t(s):
+            s = s.strip()
+            for fmt in ("%I:%M %p", "%I:%M:%S %p", "%H:%M", "%H:%M:%S"):
+                try:
+                    return datetime.strptime(s, fmt)
+                except ValueError:
+                    pass
+            return None
+        t1 = parse_t(check_in_str)
+        t2 = parse_t(check_out_str)
+        if not t1 or not t2:
+            return "--"
+        diff = t2 - t1
+        total_seconds = int(diff.total_seconds())
+        if total_seconds < 0:
+            total_seconds += 24 * 3600
+        hours = total_seconds // 3600
+        mins = (total_seconds % 3600) // 60
+        return f"{hours}h {mins:02d}m"
+    except Exception:
+        return "--"
+
+
+# ── Leave ─────────────────────────────────────────────────────────────────────
+
+class LeaveTypeViewSet(viewsets.ModelViewSet):
+    queryset         = LeaveType.objects.all()
+    serializer_class = LeaveTypeSerializer
+
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
+
+class LeaveBalanceViewSet(viewsets.ModelViewSet):
+    queryset         = LeaveBalance.objects.select_related("employee", "leave_type").all()
+    serializer_class = LeaveBalanceSerializer
+    filterset_fields = ["employee", "leave_type", "year"]
+
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
+
+
 class LeaveRequestViewSet(viewsets.ModelViewSet):
-    queryset         = LeaveRequest.objects.select_related("employee", "leave_type").all()
+    queryset         = LeaveRequest.objects.select_related("employee", "employee__department", "leave_type").all()
     filterset_fields = ["status", "leave_type", "employee"]
-    search_fields    = ["employee__name", "status"]
+    search_fields    = ["employee__name", "employee__employee_code", "status"]
     ordering_fields  = ["from_date", "created_at"]
 
     def get_serializer_class(self):
-        return LeaveListSerializer if self.action == "list" else LeaveRequestSerializer
+        return LeaveListSerializer if self.action in ["list", "my_leaves"] else LeaveRequestSerializer
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        from_date = self.request.query_params.get("start_date") or self.request.query_params.get("from_date")
+        to_date = self.request.query_params.get("end_date") or self.request.query_params.get("to_date")
+        if from_date:
+            qs = qs.filter(from_date__gte=from_date)
+        if to_date:
+            qs = qs.filter(to_date__lte=to_date)
+
+        status_param = self.request.query_params.get("status")
+        if status_param and status_param != "All":
+            qs = qs.filter(status=status_param)
+
+        dept_param = self.request.query_params.get("department")
+        if dept_param and dept_param != "All":
+            qs = qs.filter(Q(employee__department__name__iexact=dept_param) | Q(employee__department_id=dept_param))
+
+        q_search = self.request.query_params.get("search") or self.request.query_params.get("q")
+        if q_search:
+            qs = qs.filter(
+                Q(employee__name__icontains=q_search) |
+                Q(employee__employee_code__icontains=q_search) |
+                Q(employee__department__name__icontains=q_search)
+            )
+
+        return qs.order_by("-from_date", "-created_at")
 
     def perform_create(self, serializer):
-        extra = {}
-        if not serializer.validated_data.get("employee") and hasattr(self.request.user, "email"):
+        from_date = serializer.validated_data.get("from_date")
+        to_date = serializer.validated_data.get("to_date")
+        emp = serializer.validated_data.get("employee")
+        if not emp and hasattr(self.request.user, "email"):
             emp = Employee.objects.filter(email__iexact=self.request.user.email).first()
-            if emp:
-                extra["employee"] = emp
-        serializer.save(**extra)
 
-    @action(detail=False, methods=["get", "post"])
+        if not emp:
+            raise serializers.ValidationError({"detail": "Employee profile required to apply for leave."})
+
+        if from_date and to_date:
+            if to_date < from_date:
+                raise serializers.ValidationError({"detail": "End date cannot be earlier than start date."})
+            days = (to_date - from_date).days + 1
+            serializer.validated_data["days"] = days
+
+            overlap = LeaveRequest.objects.filter(
+                employee=emp,
+                status__in=[LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED],
+                from_date__lte=to_date,
+                to_date__gte=from_date,
+            ).exists()
+            if overlap:
+                raise serializers.ValidationError({"detail": "An active or pending leave request already overlaps with these selected dates."})
+
+        serializer.save(employee=emp, status=LeaveRequest.Status.PENDING)
+
+    @action(detail=False, methods=["get", "post"], url_path="my_leaves")
     def my_leaves(self, request):
         emp = Employee.objects.filter(email__iexact=request.user.email).first()
         if request.method == "POST":
             data = request.data.copy()
-            s = LeaveRequestSerializer(data=data)
-            s.is_valid(raise_exception=True)
-            leave = s.save(employee=emp if emp else s.validated_data.get("employee"))
+            from_d = data.get("from") or data.get("from_date")
+            to_d = data.get("to") or data.get("to_date")
+            if not from_d or not to_d:
+                return Response({"detail": "Start and End dates are required."}, status=400)
+            try:
+                fd = date.fromisoformat(str(from_d))
+                td = date.fromisoformat(str(to_d))
+            except ValueError:
+                return Response({"detail": "Invalid date format. Use YYYY-MM-DD."}, status=400)
+
+            if td < fd:
+                return Response({"detail": "End date cannot be earlier than start date."}, status=400)
+
+            if not emp:
+                return Response({"detail": "Logged-in user is not linked to an employee profile."}, status=400)
+
+            overlap = LeaveRequest.objects.filter(
+                employee=emp,
+                status__in=[LeaveRequest.Status.PENDING, LeaveRequest.Status.APPROVED],
+                from_date__lte=td,
+                to_date__gte=fd,
+            ).exists()
+            if overlap:
+                return Response({"detail": "You already have a pending or approved leave request during this date range."}, status=400)
+
+            lt_name = (data.get("type") or "Casual Leave").strip()
+            lt = LeaveType.objects.filter(name__iexact=lt_name).first()
+            if not lt and lt_name:
+                lt, _ = LeaveType.objects.get_or_create(name=lt_name)
+
+            days = (td - fd).days + 1
+            reason = data.get("reason", "").strip()
+            leave = LeaveRequest.objects.create(
+                employee=emp,
+                leave_type=lt,
+                from_date=fd,
+                to_date=td,
+                days=days,
+                reason=reason,
+                status=LeaveRequest.Status.PENDING,
+            )
             return Response(LeaveListSerializer(leave).data, status=status.HTTP_201_CREATED)
 
         if not emp:
-            # If user has no direct match, return empty list or fallback
             return Response([])
-        qs = self.queryset.filter(employee=emp)
+        qs = self.queryset.filter(employee=emp).order_by("-from_date")
         return Response(LeaveListSerializer(qs, many=True).data)
 
-    @action(detail=True, methods=["post"])
+    @action(detail=True, methods=["post"], url_path="cancel")
+    def cancel(self, request, pk=None):
+        leave = self.get_object()
+        if leave.status != LeaveRequest.Status.PENDING:
+            return Response({"detail": "Only pending leave requests can be cancelled."}, status=400)
+        leave.status = LeaveRequest.Status.CANCELLED
+        leave.save(update_fields=["status"])
+        return Response(LeaveListSerializer(leave).data)
+
+    @action(detail=True, methods=["post"], url_path="approve")
     def approve(self, request, pk=None):
         leave = self.get_object()
         if leave.status != LeaveRequest.Status.PENDING:
             return Response({"detail": "Only pending requests can be approved."}, status=400)
+
+        conflict = LeaveRequest.objects.filter(
+            employee=leave.employee,
+            status=LeaveRequest.Status.APPROVED,
+            from_date__lte=leave.to_date,
+            to_date__gte=leave.from_date,
+        ).exclude(id=leave.id).exists()
+        if conflict:
+            return Response({"detail": "Cannot approve: A conflicting approved leave already exists for this employee."}, status=400)
+
         leave.status = LeaveRequest.Status.APPROVED
         leave.save(update_fields=["status"])
-        return Response(LeaveRequestSerializer(leave).data)
 
-    @action(detail=True, methods=["post"])
+        # Sync with attendance records
+        curr_d = leave.from_date
+        while curr_d <= leave.to_date:
+            Attendance.objects.update_or_create(
+                employee=leave.employee,
+                date=curr_d,
+                defaults={
+                    "status": Attendance.Status.LEAVE,
+                    "check_in": "--",
+                    "check_out": "--",
+                    "working_hours": "--",
+                }
+            )
+            curr_d += timedelta(days=1)
+
+        return Response(LeaveListSerializer(leave).data)
+
+    @action(detail=True, methods=["post"], url_path="reject")
     def reject(self, request, pk=None):
         leave = self.get_object()
         if leave.status != LeaveRequest.Status.PENDING:
             return Response({"detail": "Only pending requests can be rejected."}, status=400)
-        leave.status = LeaveRequest.Status.REJECTED
-        leave.save(update_fields=["status"])
-        return Response(LeaveRequestSerializer(leave).data)
 
-    permission_classes = [IsAuthenticated,HasActiveSubscription]
+        rejection_reason = (request.data.get("rejection_reason") or request.data.get("reason") or "").strip()
+        if not rejection_reason:
+            return Response({"detail": "A rejection reason is mandatory when rejecting a leave request."}, status=400)
+
+        leave.status = LeaveRequest.Status.REJECTED
+        leave.rejection_reason = rejection_reason
+        leave.save(update_fields=["status", "rejection_reason"])
+        return Response(LeaveListSerializer(leave).data)
+
+    permission_classes = [IsAuthenticated, HasActiveSubscription]
 
 
 # ── Attendance ────────────────────────────────────────────────────────────────
@@ -183,102 +358,380 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
 class AttendanceViewSet(viewsets.ModelViewSet):
     queryset         = Attendance.objects.select_related("employee", "employee__department").all()
     filterset_fields = ["status", "date", "employee"]
-    search_fields    = ["employee__name"]
+    search_fields    = ["employee__name", "employee__employee_code"]
     ordering_fields  = ["date"]
 
     def get_serializer_class(self):
-        return AttendanceListSerializer if self.action == "list" else AttendanceSerializer
+        return AttendanceListSerializer if self.action in ["list", "today", "my_attendance"] else AttendanceSerializer
 
-    def list(self, request, *args, **kwargs):
-        # Auto-ensure all active employees have an attendance record for the date
+    def get_queryset(self):
+        qs = super().get_queryset()
         today = timezone.localdate()
-        date_param = request.query_params.get("date")
-        target_date = today
+        date_range = self.request.query_params.get("date_range", "").lower()
+        date_param = self.request.query_params.get("date")
+        start_date = self.request.query_params.get("start_date")
+        end_date = self.request.query_params.get("end_date")
+
         if date_param:
             try:
-                from datetime import date
+                target_date = date.fromisoformat(date_param)
+                qs = qs.filter(date=target_date)
+            except ValueError:
+                pass
+        elif date_range == "today":
+            qs = qs.filter(date=today)
+        elif date_range == "yesterday":
+            qs = qs.filter(date=today - timedelta(days=1))
+        elif date_range == "this_week":
+            start_week = today - timedelta(days=today.weekday())
+            qs = qs.filter(date__gte=start_week, date__lte=today)
+        elif date_range == "this_month":
+            start_month = today.replace(day=1)
+            qs = qs.filter(date__gte=start_month, date__lte=today)
+        elif date_range == "custom" and start_date and end_date:
+            try:
+                sd = date.fromisoformat(start_date)
+                ed = date.fromisoformat(end_date)
+                qs = qs.filter(date__gte=sd, date__lte=ed)
+            except ValueError:
+                pass
+        elif start_date and end_date:
+            try:
+                sd = date.fromisoformat(start_date)
+                ed = date.fromisoformat(end_date)
+                qs = qs.filter(date__gte=sd, date__lte=ed)
+            except ValueError:
+                pass
+
+        status_param = self.request.query_params.get("status")
+        if status_param and status_param != "All":
+            qs = qs.filter(status=status_param)
+
+        dept_param = self.request.query_params.get("department")
+        if dept_param and dept_param != "All":
+            qs = qs.filter(Q(employee__department__name__iexact=dept_param) | Q(employee__department_id=dept_param))
+
+        q_search = self.request.query_params.get("search") or self.request.query_params.get("q")
+        if q_search:
+            qs = qs.filter(
+                Q(employee__name__icontains=q_search) |
+                Q(employee__employee_code__icontains=q_search) |
+                Q(employee__department__name__icontains=q_search)
+            )
+
+        return qs.order_by("-date", "employee__name")
+
+    def list(self, request, *args, **kwargs):
+        today = timezone.localdate()
+        date_range = request.query_params.get("date_range", "").lower()
+        date_param = request.query_params.get("date")
+
+        target_date = None
+        if date_param:
+            try:
                 target_date = date.fromisoformat(date_param)
             except ValueError:
-                target_date = today
+                pass
+        elif date_range == "today":
+            target_date = today
+        elif date_range == "yesterday":
+            target_date = today - timedelta(days=1)
 
-        active_emps = Employee.objects.filter(status=Employee.Status.ACTIVE)
-        for emp in active_emps:
-            Attendance.objects.get_or_create(
-                employee=emp,
-                date=target_date,
-                defaults={
-                    "status": Attendance.Status.PRESENT,
-                    "check_in": "09:30 AM",
-                    "check_out": "--",
-                }
-            )
+        if target_date and target_date <= today:
+            active_emps = Employee.objects.filter(status=Employee.Status.ACTIVE)
+            for emp in active_emps:
+                att_exists = Attendance.objects.filter(employee=emp, date=target_date).first()
+                if not att_exists:
+                    is_leave = LeaveRequest.objects.filter(
+                        employee=emp,
+                        status=LeaveRequest.Status.APPROVED,
+                        from_date__lte=target_date,
+                        to_date__gte=target_date,
+                    ).exists()
+                    init_status = Attendance.Status.LEAVE if is_leave else Attendance.Status.ABSENT
+                    Attendance.objects.create(
+                        employee=emp,
+                        date=target_date,
+                        status=init_status,
+                        check_in="--",
+                        check_out="--",
+                        working_hours="--",
+                    )
+
+        if request.query_params.get("all") == "true" or request.query_params.get("page_size"):
+            queryset = self.filter_queryset(self.get_queryset())
+            serializer = self.get_serializer(queryset, many=True)
+            return Response(serializer.data)
+
         return super().list(request, *args, **kwargs)
 
-    @action(detail=False, methods=["get"])
-    def today(self, request):
+    def partial_update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        data = request.data.copy()
+        ci = data.get("check_in") or data.get("checkIn") or instance.check_in
+        co = data.get("check_out") or data.get("checkOut") or instance.check_out
+        wh = data.get("working_hours") or data.get("workingHours")
+
+        if not wh or wh == "--":
+            wh = calculate_working_hours(ci, co)
+        data["check_in"] = ci
+        data["check_out"] = co
+        data["working_hours"] = wh
+
+        serializer = AttendanceSerializer(instance, data=data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        return Response(AttendanceListSerializer(instance).data)
+
+    def update(self, request, *args, **kwargs):
+        return self.partial_update(request, *args, **kwargs)
+
+    @action(detail=False, methods=["get"], url_path="my_attendance")
+    def my_attendance(self, request):
+        emp = Employee.objects.filter(email__iexact=request.user.email).first()
         today = timezone.localdate()
-        active_emps = Employee.objects.filter(status=Employee.Status.ACTIVE)
-        for emp in active_emps:
-            Attendance.objects.get_or_create(
+
+        if not emp:
+            return Response({
+                "today": {
+                    "date": str(today),
+                    "status": "Not Checked In",
+                    "check_in": "--",
+                    "check_out": "--",
+                    "working_hours": "--",
+                    "can_check_in": False,
+                    "can_check_out": False,
+                },
+                "stats": {"present": 0, "late": 0, "half_day": 0, "leave": 0, "absent": 0, "total_days": 0},
+                "records": []
+            })
+
+        today_att = Attendance.objects.filter(employee=emp, date=today).first()
+        on_leave_today = LeaveRequest.objects.filter(
+            employee=emp,
+            status=LeaveRequest.Status.APPROVED,
+            from_date__lte=today,
+            to_date__gte=today,
+        ).exists()
+
+        if on_leave_today and not today_att:
+            today_att = Attendance.objects.create(
                 employee=emp,
                 date=today,
-                defaults={
-                    "status": Attendance.Status.PRESENT,
-                    "check_in": "09:30 AM",
-                    "check_out": "--",
-                }
+                status=Attendance.Status.LEAVE,
+                check_in="--",
+                check_out="--",
+                working_hours="--",
             )
-        qs = self.queryset.filter(date=today)
-        return Response(AttendanceListSerializer(qs, many=True).data)
 
-    @action(detail=True, methods=["post"])
+        checked_in = bool(today_att and today_att.check_in and today_att.check_in != "--")
+        checked_out = bool(today_att and today_att.check_out and today_att.check_out != "--")
+        can_check_in = not checked_in and not on_leave_today
+        can_check_out = checked_in and not checked_out and not on_leave_today
+
+        period = (request.query_params.get("period") or "all").lower()
+        start_d = request.query_params.get("start_date")
+        end_d = request.query_params.get("end_date")
+        search_q = request.query_params.get("search") or request.query_params.get("q")
+
+        qs = Attendance.objects.filter(employee=emp)
+
+        if start_d and end_d:
+            try:
+                qs = qs.filter(date__gte=date.fromisoformat(start_d), date__lte=date.fromisoformat(end_d))
+            except ValueError:
+                pass
+        elif period == "today" or period == "daily":
+            qs = qs.filter(date=today)
+        elif period == "weekly":
+            start_week = today - timedelta(days=today.weekday())
+            qs = qs.filter(date__gte=start_week, date__lte=today)
+        elif period == "monthly":
+            start_month = today.replace(day=1)
+            qs = qs.filter(date__gte=start_month, date__lte=today)
+
+        if search_q:
+            qs = qs.filter(Q(date__icontains=search_q) | Q(status__icontains=search_q))
+
+        qs = qs.order_by("-date")
+
+        all_my_qs = Attendance.objects.filter(employee=emp)
+        stats = {
+            "present": all_my_qs.filter(status=Attendance.Status.PRESENT).count(),
+            "late": all_my_qs.filter(status=Attendance.Status.LATE).count(),
+            "half_day": all_my_qs.filter(status=Attendance.Status.HALF_DAY).count(),
+            "leave": all_my_qs.filter(status=Attendance.Status.LEAVE).count(),
+            "absent": all_my_qs.filter(status=Attendance.Status.ABSENT).count(),
+            "total_days": all_my_qs.count(),
+        }
+
+        today_status = "Not Checked In"
+        if on_leave_today:
+            today_status = "Leave"
+        elif today_att:
+            today_status = today_att.status
+
+        today_data = {
+            "date": str(today),
+            "status": today_status,
+            "check_in": today_att.check_in if today_att else "--",
+            "check_out": today_att.check_out if today_att else "--",
+            "working_hours": today_att.working_hours if today_att else "--",
+            "can_check_in": can_check_in,
+            "can_check_out": can_check_out,
+            "on_leave": on_leave_today,
+        }
+
+        return Response({
+            "today": today_data,
+            "stats": stats,
+            "records": AttendanceListSerializer(qs, many=True).data
+        })
+
+    @action(detail=False, methods=["post"], url_path="check_in")
+    def check_in(self, request):
+        emp = Employee.objects.filter(email__iexact=request.user.email).first()
+        if not emp:
+            return Response({"detail": "No employee profile found for logged-in user."}, status=400)
+
+        today = timezone.localdate()
+        on_leave = LeaveRequest.objects.filter(
+            employee=emp,
+            status=LeaveRequest.Status.APPROVED,
+            from_date__lte=today,
+            to_date__gte=today,
+        ).exists()
+        if on_leave:
+            return Response({"detail": "You are on approved leave today and cannot check in."}, status=400)
+
+        att, created = Attendance.objects.get_or_create(
+            employee=emp,
+            date=today,
+            defaults={
+                "status": Attendance.Status.PRESENT,
+                "check_in": "--",
+                "check_out": "--",
+                "working_hours": "--",
+            }
+        )
+
+        if att.check_in and att.check_in != "--":
+            return Response({"detail": f"You have already checked in today at {att.check_in}."}, status=400)
+
+        now_ist = timezone.localtime()
+        time_str = now_ist.strftime("%I:%M %p")
+
+        if now_ist.hour > 9 or (now_ist.hour == 9 and now_ist.minute > 45):
+            new_status = Attendance.Status.LATE
+        else:
+            new_status = Attendance.Status.PRESENT
+
+        att.check_in = time_str
+        att.status = new_status
+        att.save(update_fields=["check_in", "status"])
+
+        return Response({
+            "detail": f"Checked in successfully at {time_str}",
+            "record": AttendanceListSerializer(att).data
+        })
+
+    @action(detail=False, methods=["post"], url_path="check_out")
+    def check_out(self, request):
+        emp = Employee.objects.filter(email__iexact=request.user.email).first()
+        if not emp:
+            return Response({"detail": "No employee profile found for logged-in user."}, status=400)
+
+        today = timezone.localdate()
+        att = Attendance.objects.filter(employee=emp, date=today).first()
+        if not att or not att.check_in or att.check_in == "--":
+            return Response({"detail": "Cannot check out before checking in."}, status=400)
+
+        if att.check_out and att.check_out != "--":
+            return Response({"detail": f"You have already checked out today at {att.check_out}."}, status=400)
+
+        now_ist = timezone.localtime()
+        time_str = now_ist.strftime("%I:%M %p")
+        hours_str = calculate_working_hours(att.check_in, time_str)
+
+        att.check_out = time_str
+        att.working_hours = hours_str
+
+        try:
+            parts = hours_str.replace("m", "").split("h ")
+            h = int(parts[0])
+            m = int(parts[1]) if len(parts) > 1 else 0
+            total_h = h + (m / 60.0)
+            if total_h < 4.5 and att.status != Attendance.Status.LATE:
+                att.status = Attendance.Status.HALF_DAY
+        except Exception:
+            pass
+
+        att.save(update_fields=["check_out", "working_hours", "status"])
+
+        return Response({
+            "detail": f"Checked out successfully at {time_str}. Total time logged: {hours_str}",
+            "record": AttendanceListSerializer(att).data
+        })
+
+    @action(detail=True, methods=["post"], url_path="mark_status")
     def mark_status(self, request, pk=None):
         att = self.get_object()
         new_status = request.data.get("status")
         if new_status in [c[0] for c in Attendance.Status.choices]:
             att.status = new_status
-            if new_status == Attendance.Status.ABSENT:
+            if new_status in [Attendance.Status.ABSENT, Attendance.Status.LEAVE]:
                 att.check_in = "--"
                 att.check_out = "--"
-            elif att.check_in == "--":
-                att.check_in = "09:30 AM"
-            att.save()
+                att.working_hours = "--"
+            att.save(update_fields=["status", "check_in", "check_out", "working_hours"])
             return Response(AttendanceListSerializer(att).data)
         return Response({"detail": "Invalid status value"}, status=400)
 
-    @action(detail=False, methods=["post"])
-    def bulk_mark(self, request):
-        status_val = request.data.get("status", Attendance.Status.PRESENT)
-        today = timezone.localdate()
-        date_param = request.data.get("date")
-        target_date = today
-        if date_param:
-            try:
-                from datetime import date
-                target_date = date.fromisoformat(date_param)
-            except ValueError:
-                target_date = today
-
-        active_emps = Employee.objects.filter(status=Employee.Status.ACTIVE)
-        updated = 0
-        for emp in active_emps:
-            obj, _ = Attendance.objects.get_or_create(
-                employee=emp,
-                date=target_date,
-                defaults={"status": status_val, "check_in": "09:30 AM", "check_out": "--"}
-            )
-            obj.status = status_val
-            obj.save(update_fields=["status"])
-            updated += 1
-        return Response({"detail": f"Updated attendance to {status_val} for {updated} employees.", "updated": updated})
-
-    @action(detail=False, methods=["get"])
+    @action(detail=False, methods=["get"], url_path="summary")
     def summary(self, request):
-        date = request.query_params.get("date", str(timezone.localdate()))
-        qs   = Attendance.objects.filter(date=date)
-        data = qs.values("status").annotate(count=Count("id"))
+        today = timezone.localdate()
+        date_range = request.query_params.get("date_range", "today").lower()
+        date_str = request.query_params.get("date")
+
+        qs = Attendance.objects.all()
+        if date_str:
+            try:
+                d = date.fromisoformat(date_str)
+                qs = qs.filter(date=d)
+            except ValueError:
+                pass
+        elif date_range == "today":
+            qs = qs.filter(date=today)
+        elif date_range == "yesterday":
+            qs = qs.filter(date=today - timedelta(days=1))
+        elif date_range == "this_week":
+            start_week = today - timedelta(days=today.weekday())
+            qs = qs.filter(date__gte=start_week, date__lte=today)
+        elif date_range == "this_month":
+            start_month = today.replace(day=1)
+            qs = qs.filter(date__gte=start_month, date__lte=today)
+        elif date_range == "custom":
+            sd = request.query_params.get("start_date")
+            ed = request.query_params.get("end_date")
+            if sd and ed:
+                try:
+                    qs = qs.filter(date__gte=date.fromisoformat(sd), date__lte=date.fromisoformat(ed))
+                except ValueError:
+                    pass
+
         total_active = Employee.objects.filter(status=Employee.Status.ACTIVE).count()
-        return Response({"date": date, "total_active": total_active, "breakdown": list(data)})
+        counts = {
+            "Present": qs.filter(status=Attendance.Status.PRESENT).count(),
+            "Absent": qs.filter(status=Attendance.Status.ABSENT).count(),
+            "Late": qs.filter(status=Attendance.Status.LATE).count(),
+            "Half-Day": qs.filter(status=Attendance.Status.HALF_DAY).count(),
+            "Leave": qs.filter(status=Attendance.Status.LEAVE).count(),
+        }
+        return Response({
+            "total_active": total_active,
+            "counts": counts,
+            "total_records": qs.count(),
+        })
 
     permission_classes = [IsAuthenticated, HasActiveSubscription]
 
@@ -291,6 +744,7 @@ class PayrollViewSet(viewsets.ModelViewSet):
     filterset_fields = ["status", "month", "employee"]
     search_fields    = ["employee__name", "month"]
     ordering_fields  = ["created_at", "net"]
+    permission_classes = [IsAuthenticated, HasActiveSubscription, RequiresStarterPlan]
 
     def get_serializer_class(self):
         return PayrollListSerializer if self.action == "list" else PayrollSerializer
@@ -566,7 +1020,7 @@ class JobViewSet(viewsets.ModelViewSet):
         job.save(update_fields=["status"])
         return Response({"detail": "Job closed."})
 
-    permission_classes = [IsAuthenticated,HasActiveSubscription]
+    permission_classes = [IsAuthenticated, HasActiveSubscription, RequiresEnterprisePlan]
 
 
 class CandidateViewSet(viewsets.ModelViewSet):
@@ -589,13 +1043,13 @@ class CandidateViewSet(viewsets.ModelViewSet):
         candidate.save(update_fields=["stage"])
         return Response(CandidateSerializer(candidate).data)
 
-    permission_classes = [IsAuthenticated,HasActiveSubscription]
+    permission_classes = [IsAuthenticated, HasActiveSubscription, RequiresEnterprisePlan]
 
 
 # ── Performance ───────────────────────────────────────────────────────────────
 
 class PerformanceReviewViewSet(viewsets.ModelViewSet):
-    queryset         = PerformanceReview.objects.select_related("employee", "employee__department").all()
+    queryset         = PerformanceReview.objects.select_related("employee", "employee__department", "employee__designation").all()
     filterset_fields = ["status", "employee"]
     search_fields    = ["employee__name", "reviewer", "period"]
     ordering_fields  = ["created_at", "rating"]
@@ -625,7 +1079,7 @@ class PerformanceReviewViewSet(viewsets.ModelViewSet):
         review.save(update_fields=["status"])
         return Response(PerformanceReviewSerializer(review).data)
 
-    permission_classes = [IsAuthenticated,HasActiveSubscription]
+    permission_classes = [IsAuthenticated, HasActiveSubscription, RequiresEnterprisePlan]
 
 # ── Training ──────────────────────────────────────────────────────────────────
 
@@ -636,7 +1090,7 @@ class TrainingViewSet(viewsets.ModelViewSet):
     search_fields    = ["title", "trainer"]
     ordering_fields  = ["start_date"]
 
-    permission_classes = [IsAuthenticated,HasActiveSubscription]
+    permission_classes = [IsAuthenticated, HasActiveSubscription, RequiresEnterprisePlan]
 
 
 class TrainingEnrollmentViewSet(viewsets.ModelViewSet):
@@ -644,7 +1098,7 @@ class TrainingEnrollmentViewSet(viewsets.ModelViewSet):
     serializer_class = TrainingEnrollmentSerializer
     filterset_fields = ["training", "employee", "completed"]
 
-    permission_classes = [IsAuthenticated,HasActiveSubscription]
+    permission_classes = [IsAuthenticated, HasActiveSubscription, RequiresEnterprisePlan]
 
 
 # ── Asset ─────────────────────────────────────────────────────────────────────

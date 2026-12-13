@@ -1,4 +1,5 @@
 {
+  "name": "MCA Third sem project",
   "dependencies": {
     "react-router-dom": "^7.18.2"
   }
