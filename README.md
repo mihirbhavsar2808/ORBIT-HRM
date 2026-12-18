@@ -4,6 +4,16 @@ A full-stack Human Resource Management (HRM) System built for MCA Semester 3.
 
 ---
 
+# ORBIT HRM – Human Resource Management System
+
+🚀 **Live Demo:** [Click Here to Visit ORBIT HRM](https://orbit-hrm-mca.vercel.app)
+
+💻 **Source Code:** [GitHub Repository](https://github.com/mihirbhavsar2808/ORBIT-HRM)
+
+A cloud-ready Human Resource Management System built using React.js, Django REST Framework and PostgreSQL.
+
+---
+
 ## 🚀 Features
 
 - **Dashboard**: Real-time stats, attendance metrics, department breakdowns, and leave analytics.
