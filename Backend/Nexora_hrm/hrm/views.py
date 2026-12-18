@@ -44,6 +44,12 @@ class DepartmentViewSet(viewsets.ModelViewSet):
 
     permission_classes = [IsAuthenticated, HasActiveSubscription, RequiresProfessionalPlan]
 
+    def list(self, request, *args, **kwargs):
+        if request.query_params.get("all") == "true":
+            qs = self.filter_queryset(self.get_queryset())
+            return Response(self.get_serializer(qs, many=True).data)
+        return super().list(request, *args, **kwargs)
+
 # ── Designation ───────────────────────────────────────────────────────────────
 
 class DesignationViewSet(viewsets.ModelViewSet):
@@ -950,8 +956,6 @@ class PayrollViewSet(viewsets.ModelViewSet):
             "total_employees": employees.count(),
             "records": results,
         })
-
-    permission_classes = [IsAuthenticated, HasActiveSubscription]
 
 # ── Overtime ──────────────────────────────────────────────────────────────────
 

@@ -40,9 +40,9 @@ class ShiftSerializer(serializers.ModelSerializer):
 # ── Employee ──────────────────────────────────────────────────────────────────
 
 class EmployeeSerializer(serializers.ModelSerializer):
-    department_name  = serializers.CharField(source="department.name",       read_only=True)
-    designation_name = serializers.CharField(source="designation.title",     read_only=True)
-    shift_name       = serializers.CharField(source="shift.name",            read_only=True)
+    department_name  = serializers.CharField(source="department.name",       read_only=True, default="")
+    designation_name = serializers.CharField(source="designation.title",     read_only=True, default="")
+    shift_name       = serializers.CharField(source="shift.name",            read_only=True, default="")
     password         = serializers.CharField(write_only=True, required=False, allow_blank=True, min_length=6)
 
     class Meta:
@@ -130,14 +130,15 @@ class EmployeeSerializer(serializers.ModelSerializer):
 
 class EmployeeListSerializer(serializers.ModelSerializer):
     """Flat shape matching the React frontend mock data keys."""
-    id         = serializers.CharField(source="employee_code", read_only=True)
-    pk         = serializers.IntegerField(source="id", read_only=True)
-    department = serializers.CharField(source="department.name", read_only=True)
-    joinDate   = serializers.DateField(source="join_date")
+    id            = serializers.CharField(source="employee_code", read_only=True)
+    pk            = serializers.IntegerField(source="id", read_only=True)
+    department    = serializers.CharField(source="department.name", read_only=True, default="")
+    department_id = serializers.IntegerField(read_only=True)
+    joinDate      = serializers.DateField(source="join_date")
 
     class Meta:
         model  = Employee
-        fields = ("id", "pk", "name", "email", "phone", "role", "department", "manager", "status", "joinDate", "salary", "location")
+        fields = ("id", "pk", "name", "email", "phone", "role", "department", "department_id", "manager", "status", "joinDate", "salary", "location")
 
 
 

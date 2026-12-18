@@ -17,6 +17,9 @@ class Command(BaseCommand):
     def handle(self, *args, **kwargs):
         self.stdout.write("Seeding ORbit HRM demo data...")
 
+        from subscriptions.defaults import ensure_default_plans
+        ensure_default_plans()
+
         # ── Superuser ─────────────────────────────────────────────────────────
         if not User.objects.filter(email="admin@orbithrm.com").exists():
             User.objects.create_superuser(

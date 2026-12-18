@@ -78,35 +78,54 @@ const SubscriptionPage = () => {
   const [plans, setPlans] = useState([]);
   const [currentSubscription, setCurrentSubscription] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [plansError, setPlansError] = useState("");
   const [subscribing, setSubscribing] = useState(null);
   const [message, setMessage] = useState(null);
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [plansData, subData] = await Promise.allSettled([
-          getPlans(),
-          getMySubscription(),
-        ]);
+  const loadSubscriptionPage = async () => {
+    setPlansError("");
+    try {
+      const [plansData, subData] = await Promise.allSettled([
+        getPlans(),
+        getMySubscription(),
+      ]);
 
-        if (plansData.status === "fulfilled" && Array.isArray(plansData.value)) {
-          const sorted = [...plansData.value].sort(
-            (a, b) => parseFloat(a.price) - parseFloat(b.price)
-          );
-          setPlans(sorted);
+      if (plansData.status === "fulfilled") {
+        const rawPlans = Array.isArray(plansData.value)
+          ? plansData.value
+          : plansData.value?.results || [];
+        const sorted = [...rawPlans].sort(
+          (a, b) => parseFloat(a.price) - parseFloat(b.price)
+        );
+        setPlans(sorted);
+        if (sorted.length === 0) {
+          setPlansError("No active subscription plans were returned by the server.");
         }
-
-        if (subData.status === "fulfilled" && subData.value) {
-          setCurrentSubscription(subData.value);
-        }
-      } catch (err) {
-        console.error("Failed to load subscription data", err);
-      } finally {
-        setLoading(false);
+      } else {
+        setPlansError(
+          plansData.reason?.message || "Unable to load subscription plans from the server."
+        );
       }
-    };
 
-    fetchData();
+      if (subData.status === "fulfilled" && subData.value) {
+        setCurrentSubscription(subData.value);
+      }
+    } catch (err) {
+      console.error("Failed to load subscription data", err);
+      setPlansError(err.message || "Failed to load subscription plans.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSubscriptionPage();
+  }, []);
+
+  useEffect(() => {
+    if (globalSub) {
+      setCurrentSubscription(globalSub);
+    }
   }, [globalSub]);
 
   const handleSubscribe = async (plan) => {
@@ -321,6 +340,30 @@ const SubscriptionPage = () => {
       {message && (
         <div className={`subscription-message ${message.type}`}>
           {message.text}
+        </div>
+      )}
+
+      {plansError && (
+        <div className="subscription-message error" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 12, flexWrap: "wrap" }}>
+          <span>{plansError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              loadSubscriptionPage();
+            }}
+            style={{
+              padding: "6px 12px",
+              borderRadius: 6,
+              border: "1px solid #a43221",
+              background: "#fff",
+              color: "#a43221",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Retry
+          </button>
         </div>
       )}
 

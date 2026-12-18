@@ -135,7 +135,7 @@ export function Input({ label, type = "text", rightElement, error, required, sty
   );
 }
 
-export function Select({ label, options, error, required, style, ...props }) {
+export function Select({ label, options = [], placeholder, error, required, style, ...props }) {
   return (
     <label style={{ display: "block", marginBottom: 14 }}>
       {label && (
@@ -156,15 +156,22 @@ export function Select({ label, options, error, required, style, ...props }) {
           boxShadow: error ? "0 0 0 2px rgba(196,67,47,0.12)" : "none",
           outline: "none",
           color: C.ink,
-          background: "#fff",
+          background: props.disabled ? C.canvas : "#fff",
           ...style,
         }}
       >
-        {options.map((o) => (
-          <option key={o} value={o}>
-            {o}
-          </option>
-        ))}
+        {placeholder && <option value="">{placeholder}</option>}
+        {options.map((o) => {
+          const isObj = typeof o === "object" && o !== null;
+          const optValue = isObj ? o.value : o;
+          const optLabel = isObj ? o.label : o;
+          const optDisabled = isObj ? Boolean(o.disabled) : false;
+          return (
+            <option key={String(optValue)} value={optValue} disabled={optDisabled}>
+              {optLabel}
+            </option>
+          );
+        })}
       </select>
       {error && (
         <span style={{ display: "block", color: C.coral, fontSize: 11.5, marginTop: 4, fontFamily: "Inter, sans-serif" }}>

@@ -6,6 +6,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework import status
 
 from .models import Plan, Subscription, Payment
+from .defaults import ensure_default_plans
 from .serializers import (
     PlanSerializer,
     SubscriptionSerializer,
@@ -19,6 +20,9 @@ class PlanListView(APIView):
 
     def get(self, request):
         plans = Plan.objects.filter(is_active=True).order_by("price")
+        if plans.count() < 4:
+            ensure_default_plans(Plan)
+            plans = Plan.objects.filter(is_active=True).order_by("price")
         serializer = PlanSerializer(plans, many=True)
         return Response(serializer.data)
 
@@ -46,6 +50,12 @@ class MySubscriptionView(APIView):
                 Plan.objects.filter(is_active=True, is_default=True).first()
                 or Plan.objects.filter(is_active=True, price=0).first()
             )
+            if not default_plan:
+                ensure_default_plans(Plan)
+                default_plan = (
+                    Plan.objects.filter(is_active=True, is_default=True).first()
+                    or Plan.objects.filter(is_active=True, price=0).first()
+                )
             if default_plan:
                 now = timezone.now()
                 subscription = Subscription.objects.create(

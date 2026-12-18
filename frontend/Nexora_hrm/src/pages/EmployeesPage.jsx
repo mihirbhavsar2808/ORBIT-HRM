@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from "react";
-import { Search, Plus, Pencil, Trash2, Mail, Phone, MapPin, Download, Filter, AlertCircle, Eye, EyeOff, KeyRound, Sparkles } from "lucide-react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { Search, Plus, Pencil, Trash2, Mail, Phone, MapPin, Download, Filter, AlertCircle, Eye, EyeOff, KeyRound, Sparkles, RefreshCw } from "lucide-react";
 import { C } from "../constants/theme";
 import { statusTone, fmtMoney, exportToCSV } from "../utils/helpers";
 import { Card, PageHeader, Button, Input, Select, Table, Modal, Avatar, Pill, EmptyState, PhoneInput, validatePhone, parsePhoneNumber } from "../components/ui";
@@ -8,15 +8,38 @@ import { fetchEmployees, createEmployee, updateEmployee, deleteEmployee, sendWel
 
 import { fetchDepartments } from "../api/departmentsApi";
 
-function EmployeeForm({ initial, departments, onSave, onCancel }) {
-  const [form, setForm] = useState(
+function resolveDepartmentId(employee, departments) {
+  if (!employee) return "";
+  if (employee.department_id) {
+    return String(employee.department_id);
+  }
+  const raw = employee.department;
+  if (raw === null || raw === undefined || raw === "") return "";
+  const match = departments.find(
+    (d) =>
+      String(d.id) === String(raw) ||
+      d.name?.toLowerCase() === String(raw).toLowerCase()
+  );
+  return match ? String(match.id) : "";
+}
+
+function EmployeeForm({
+  initial,
+  departments,
+  departmentsLoading,
+  departmentsError,
+  onRetryDepartments,
+  onSave,
+  onCancel,
+}) {
+  const [form, setForm] = useState(() =>
     initial
       ? {
           name: initial.name || "",
           email: initial.email || "",
           phone: initial.phone || "+91 ",
           role: initial.role || "",
-          department: initial.department || departments[0]?.name || "Engineering",
+          department: resolveDepartmentId(initial, departments),
           status: initial.status || "Active",
           joinDate: initial.joinDate || initial.join_date || new Date().toISOString().split("T")[0],
           salary: initial.salary ?? 50000,
@@ -28,7 +51,7 @@ function EmployeeForm({ initial, departments, onSave, onCancel }) {
           email: "",
           phone: "+91 ",
           role: "",
-          department: departments[0]?.name || "Engineering",
+          department: "",
           status: "Active",
           joinDate: new Date().toISOString().split("T")[0],
           salary: 50000,
@@ -36,6 +59,21 @@ function EmployeeForm({ initial, departments, onSave, onCancel }) {
           password: "Employee@123",
         }
   );
+
+  // Keep selected department synced when departments finish loading or update
+  useEffect(() => {
+    if (!departments.length) return;
+    setForm((prev) => {
+      if (prev.department && departments.some((d) => String(d.id) === String(prev.department))) {
+        return prev;
+      }
+      if (initial) {
+        const resolved = resolveDepartmentId(initial, departments);
+        if (resolved) return { ...prev, department: resolved };
+      }
+      return prev;
+    });
+  }, [departments, initial]);
 
   const [errors, setErrors] = useState({});
   const [showPassword, setShowPassword] = useState(false);
@@ -91,7 +129,10 @@ function EmployeeForm({ initial, departments, onSave, onCancel }) {
 
     // 5. Department validation
     if (!form.department) {
-      newErrors.department = "Department is required";
+      newErrors.department =
+        departments.length === 0
+          ? "No departments available. Please create a department first."
+          : "Please select a department";
     }
 
     // 6. Salary validation
@@ -192,14 +233,51 @@ function EmployeeForm({ initial, departments, onSave, onCancel }) {
           error={errors.phone}
         />
 
-        <Select
-          label="Department"
-          required
-          value={form.department}
-          onChange={(e) => set("department", e.target.value)}
-          options={departments.map((d) => d.name)}
-          error={errors.department}
-        />
+        <div>
+          <Select
+            label="Department"
+            required
+            value={form.department}
+            onChange={(e) => set("department", e.target.value)}
+            placeholder={
+              departmentsLoading
+                ? "Loading departments..."
+                : departments.length === 0
+                ? "No departments available"
+                : "-- Select Department --"
+            }
+            options={departments.map((d) => ({
+              value: String(d.id),
+              label: d.name,
+            }))}
+            disabled={departmentsLoading || departments.length === 0}
+            error={errors.department}
+          />
+          {!departmentsLoading && departmentsError && (
+            <div style={{ marginTop: -8, marginBottom: 10, fontSize: 11.5, color: C.coral, display: "flex", alignItems: "center", gap: 6 }}>
+              <span>{departmentsError}</span>
+              <button
+                type="button"
+                onClick={onRetryDepartments}
+                style={{ background: "none", border: "none", color: C.teal, fontWeight: 600, cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 3 }}
+              >
+                <RefreshCw size={11} /> Retry
+              </button>
+            </div>
+          )}
+          {!departmentsLoading && !departmentsError && departments.length === 0 && (
+            <div style={{ marginTop: -8, marginBottom: 10, fontSize: 11.5, color: C.amber, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <span>No departments available yet. Add a department first.</span>
+              <button
+                type="button"
+                onClick={onRetryDepartments}
+                style={{ background: "none", border: "none", color: C.teal, fontWeight: 600, cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 3 }}
+              >
+                <RefreshCw size={11} /> Refresh
+              </button>
+            </div>
+          )}
+        </div>
         <Input
           label="Role / Designation"
           required
@@ -354,7 +432,7 @@ function EmployeeProfileModal({ employee, onClose, onEdit, onDelete }) {
         <Avatar name={employee.name} size={64} />
         <div>
           <div style={{ fontFamily: "Sora, sans-serif", fontWeight: 700, fontSize: 19, color: C.ink }}>{employee.name}</div>
-          <div style={{ color: C.slate, fontSize: 13.5, marginTop: 2 }}>{employee.role} · {employee.department}</div>
+          <div style={{ color: C.slate, fontSize: 13.5, marginTop: 2 }}>{employee.role} · {employee.department || "Unassigned"}</div>
           <div style={{ marginTop: 8 }}><Pill tone={statusTone(employee.status)}>{employee.status}</Pill></div>
         </div>
       </div>
@@ -398,6 +476,8 @@ export default function EmployeesPage() {
   const toast = useToast();
   const [employees, setEmployees] = useState([]);
   const [departments, setDepartments] = useState([]);
+  const [departmentsLoading, setDepartmentsLoading] = useState(true);
+  const [departmentsError, setDepartmentsError] = useState("");
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("All");
@@ -407,7 +487,22 @@ export default function EmployeesPage() {
   const [viewing, setViewing] = useState(null);
   const [deleteId, setDeleteId] = useState(null);
 
-  // Load employees and departments on mount
+  const loadDepartments = useCallback(async () => {
+    setDepartmentsLoading(true);
+    setDepartmentsError("");
+    try {
+      const res = await fetchDepartments();
+      const items = Array.isArray(res) ? res : res?.results || [];
+      setDepartments(items);
+    } catch (err) {
+      console.warn("Could not fetch departments:", err);
+      setDepartmentsError(err.message || "Failed to load departments.");
+    } finally {
+      setDepartmentsLoading(false);
+    }
+  }, []);
+
+  // Load employees and departments on mount, and auto-refresh when departments change
   useEffect(() => {
     let isMounted = true;
     setLoading(true);
@@ -422,12 +517,40 @@ export default function EmployeesPage() {
         if (deptRes.status === "fulfilled") {
           const items = Array.isArray(deptRes.value) ? deptRes.value : deptRes.value?.results || [];
           setDepartments(items);
+          setDepartmentsError("");
+        } else {
+          setDepartmentsError(deptRes.reason?.message || "Failed to load departments.");
         }
       })
-      .finally(() => { if (isMounted) setLoading(false); });
+      .finally(() => {
+        if (isMounted) {
+          setLoading(false);
+          setDepartmentsLoading(false);
+        }
+      });
 
-    return () => { isMounted = false; };
-  }, []);
+    const handleDepartmentsUpdated = () => {
+      loadDepartments();
+    };
+    window.addEventListener("departments_updated", handleDepartmentsUpdated);
+
+    return () => {
+      isMounted = false;
+      window.removeEventListener("departments_updated", handleDepartmentsUpdated);
+    };
+  }, [loadDepartments]);
+
+  const openAddModal = () => {
+    setEditing(null);
+    setShowForm(true);
+    loadDepartments();
+  };
+
+  const openEditModal = (emp) => {
+    setEditing(emp);
+    setShowForm(true);
+    loadDepartments();
+  };
 
   const filtered = useMemo(() => employees.filter((e) =>
     (deptFilter === "All" || e.department === deptFilter) &&
@@ -439,6 +562,7 @@ export default function EmployeesPage() {
 
   async function saveEmployee(form) {
     try {
+      const selectedDeptId = form.department ? Number(form.department) : null;
       if (editing) {
         const empDbId = editing.pk || editing.id;
         const payload = {
@@ -446,6 +570,7 @@ export default function EmployeesPage() {
           email: form.email,
           phone: form.phone,
           role: form.role,
+          department: selectedDeptId,
           status: form.status,
           join_date: form.joinDate,
           salary: form.salary,
@@ -457,17 +582,16 @@ export default function EmployeesPage() {
         await updateEmployee(empDbId, payload);
         const refreshed = await fetchEmployees();
         setEmployees(Array.isArray(refreshed) ? refreshed : refreshed?.results || []);
-        toast("Employee and login password updated successfully");
+        toast("Employee details updated successfully");
       } else {
-        const deptObj = departments.find((d) => d.name === form.department);
         await createEmployee({
           name: form.name,
           email: form.email,
           phone: form.phone,
           role: form.role,
-          department: deptObj ? deptObj.id : null,
+          department: selectedDeptId,
           status: form.status,
-          join_date: form.joinDate || "2026-08-01",
+          join_date: form.joinDate || new Date().toISOString().split("T")[0],
           salary: form.salary,
           location: form.location,
           password: form.password || "Employee@123",
@@ -476,19 +600,17 @@ export default function EmployeesPage() {
         setEmployees(Array.isArray(refreshed) ? refreshed : refreshed?.results || []);
         toast(`Employee added! Login credentials & welcome email sent to ${form.email}`);
       }
-
+      setShowForm(false);
+      setEditing(null);
     } catch (err) {
-      console.warn("Backend update error, falling back locally:", err);
-      if (editing) {
-        setEmployees((list) => list.map((e) => (e.id === editing.id ? { ...editing, ...form } : e)));
-        toast("Employee updated successfully");
-      } else {
-        setEmployees((list) => [{ ...form, id: "E" + (2000 + list.length), manager: "Admin" }, ...list]);
-        toast("Employee added successfully");
-      }
+      console.error("Failed to save employee:", err);
+      const dataErr = err.data && typeof err.data === "object"
+        ? Object.entries(err.data)
+            .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
+            .join(" | ")
+        : "";
+      toast(dataErr || err.message || "Failed to save employee. Please check the form fields.", "error");
     }
-    setShowForm(false);
-    setEditing(null);
   }
 
   async function confirmDelete() {
@@ -532,7 +654,7 @@ export default function EmployeesPage() {
         action={
           <div style={{ display: "flex", gap: 10 }}>
             <Button variant="outline" icon={Download} small onClick={() => exportToCSV(filtered.length ? filtered : employees, "employees.csv")}>Export CSV</Button>
-            <Button icon={Plus} onClick={() => { setEditing(null); setShowForm(true); }}>Add employee</Button>
+            <Button icon={Plus} onClick={openAddModal}>Add employee</Button>
           </div>
         }
       />
@@ -588,7 +710,7 @@ export default function EmployeesPage() {
                   </div>
                 </div>
               </td>
-              <td style={{ padding: "12px 14px", color: C.slate, fontSize: 13 }} onClick={() => setViewing(e)}>{e.department}</td>
+              <td style={{ padding: "12px 14px", color: C.slate, fontSize: 13 }} onClick={() => setViewing(e)}>{e.department || "Unassigned"}</td>
               <td style={{ padding: "12px 14px", color: C.slate, fontSize: 13 }} onClick={() => setViewing(e)}>{e.role}</td>
               <td style={{ padding: "12px 14px" }} onClick={() => setViewing(e)}><Pill tone={statusTone(e.status)}>{e.status}</Pill></td>
               <td style={{ padding: "12px 14px", color: C.slate, fontSize: 13 }} onClick={() => setViewing(e)}>{e.location}</td>
@@ -600,8 +722,7 @@ export default function EmployeesPage() {
                     title="Edit employee"
                     onClick={(ev) => {
                       ev.stopPropagation();
-                      setEditing(e);
-                      setShowForm(true);
+                      openEditModal(e);
                     }}
                     style={{
                       display: "inline-flex",
@@ -677,7 +798,15 @@ export default function EmployeesPage() {
       {/* Add/Edit modal */}
       {showForm && (
         <Modal title={editing ? "Edit employee" : "Add employee"} onClose={() => { setShowForm(false); setEditing(null); }} width={560}>
-          <EmployeeForm initial={editing} departments={departments} onSave={saveEmployee} onCancel={() => { setShowForm(false); setEditing(null); }} />
+          <EmployeeForm
+            initial={editing}
+            departments={departments}
+            departmentsLoading={departmentsLoading}
+            departmentsError={departmentsError}
+            onRetryDepartments={loadDepartments}
+            onSave={saveEmployee}
+            onCancel={() => { setShowForm(false); setEditing(null); }}
+          />
         </Modal>
       )}
 
@@ -688,8 +817,7 @@ export default function EmployeesPage() {
           onClose={() => setViewing(null)}
           onEdit={(emp) => {
             setViewing(null);
-            setEditing(emp);
-            setShowForm(true);
+            openEditModal(emp);
           }}
           onDelete={(emp) => {
             setViewing(null);
