@@ -1,4 +1,8 @@
-const BASE_URL = "https://orbit-hrm-backend.onrender.com/api";
+const DEFAULT_BASE_URL = import.meta.env.DEV
+  ? "http://127.0.0.1:8000/api"
+  : "https://orbit-hrm-backend.onrender.com/api";
+
+const BASE_URL = (import.meta.env.VITE_API_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
 
 export function getAccessToken() {
   return localStorage.getItem("orbit_access_token") || localStorage.getItem("nexora_access_token");

@@ -24,8 +24,8 @@ def send_employee_welcome_email(employee, password="Employee@123"):
     join_date = str(employee.join_date) if employee.join_date else "Immediate"
     shift_name = employee.shift.name if employee.shift else "Standard"
 
-    frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173")
-    from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "ORbit HRM <2504070100354@silveroakuni.ac.in>")
+    frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
+    from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "ORbit HRM <noreply@orbithrm.com>")
     subject = f"Welcome to the Team, {employee_name}! 🎉 — ORbit HRM"
 
 
@@ -255,8 +255,8 @@ def send_payroll_payslip_email(payroll):
     gross_fmt = f"₹{gross_val:,.2f}"
 
     slip_ref = f"PAY-{payroll.id:05d}"
-    frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173")
-    from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "ORbit HRM <2504070100354@silveroakuni.ac.in>")
+    frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
+    from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "ORbit HRM <noreply@orbithrm.com>")
     subject = f"Salary Payslip for {month} — {employee_name} ({employee_code}) | ORbit HRM"
 
     # Plain text version

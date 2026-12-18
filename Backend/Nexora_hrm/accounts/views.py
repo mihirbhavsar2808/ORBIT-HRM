@@ -120,6 +120,8 @@ class LoginView(APIView):
 
 
 class LogoutView(APIView):
+    permission_classes = [AllowAny]
+
     def post(self, request):
         try:
             RefreshToken(request.data["refresh"]).blacklist()
@@ -204,7 +206,8 @@ class PasswordResetRequestView(APIView):
             user = User.objects.get(email=email)
             token = str(uuid.uuid4())
             cache.set(f"pwd_reset_{token}", user.pk, timeout=600)   # 10 min
-            reset_link = f"http://localhost:5173/reset-password?token={token}"
+            frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
+            reset_link = f"{frontend_url}/reset-password?token={token}"
             send_mail(
                 subject="ORbit HRM — Password Reset",
                 message=f"Click the link to reset your password:\n{reset_link}\n\nThis link expires in 10 minutes.",
